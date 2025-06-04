@@ -78,7 +78,7 @@ const ImageResizer = ({ onClose }) => {
 
     try {
       // Send image and target size to the backend for resizing
-      const response = await fetch('http://localhost:5000/api/resize', {
+      const response = await fetch('http://localhost:5001/api/resize', {
         method: 'POST',
         body: formData,
       });
