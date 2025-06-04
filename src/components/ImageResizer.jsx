@@ -77,8 +77,9 @@ const ImageResizer = ({ onClose }) => {
     formData.append('targetSizeKB', targetSize);
 
     try {
-      // Send image and target size to the backend for resizing
-      const response = await fetch('http://localhost:5001/api/resize', {
+      // Use environment variable for backend URL
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+      const response = await fetch(`${backendUrl}/api/resize`, {
         method: 'POST',
         body: formData,
       });
