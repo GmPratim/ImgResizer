@@ -2,7 +2,7 @@
 
 ## Project info
 
-**URL**: https://lovable.dev/projects/b1a9d978-ed44-4e2c-ac8d-ac22901b10ba
+**URL**: https://snappy-image-maker-web.vercel.app/
 
 ## How can I edit this code?
 
