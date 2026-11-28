@@ -6,6 +6,10 @@ const sharp = require('sharp');
 const app = express();
 app.use(cors()); // Allows cross-origin requests from your frontend
 
+app.get('/health', (req, res) => {
+  res.status(200).send('ok');
+});
+
 const upload = multer({ storage: multer.memoryStorage() }); // Store uploaded files in memory
 
 app.post('/api/resize', upload.single('image'), async (req, res) => {
