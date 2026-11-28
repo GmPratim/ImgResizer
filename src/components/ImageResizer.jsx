@@ -78,7 +78,7 @@ const ImageResizer = ({ onClose }) => {
 
     try {
       // Use environment variable for backend URL
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5001';
       const response = await fetch(`${backendUrl}/api/resize`, {
         method: 'POST',
         body: formData,

@@ -25,117 +25,140 @@ app.post('/api/resize', upload.single('image'), async (req, res) => {
     const imageBuffer = req.file.buffer;
     const targetBytes = targetSizeKB * 1024;
 
-    let metadata = await sharp(imageBuffer).metadata();
-    let originalWidth = metadata.width;
-    let originalHeight = metadata.height;
+    const metadata = await sharp(imageBuffer).metadata();
+    const originalWidth = metadata.width;
+    const originalHeight = metadata.height;
+
+    const needsFlatten = metadata.hasAlpha && req.file.mimetype !== 'image/png';
+    const outputFormat = (req.file.mimetype === 'image/png' && !metadata.hasAlpha) ? 'png' : 'jpeg';
+
+    const encodeFromRaw = (rawData, info, quality) => {
+      const pipeline = sharp(rawData, {
+        raw: { width: info.width, height: info.height, channels: info.channels }
+      });
+      if (outputFormat === 'png') {
+        return pipeline.png({ quality, palette: true, effort: 4 }).toBuffer();
+      }
+      return pipeline.jpeg({ quality }).toBuffer();
+    };
+
+    const resizeToRaw = (width) => {
+      const height = Math.max(1, Math.round(originalHeight * (width / originalWidth)));
+      let pipeline = sharp(imageBuffer).resize({ width, height });
+      if (needsFlatten) {
+        pipeline = pipeline.flatten({ background: { r: 255, g: 255, b: 255 } });
+      }
+      return pipeline.raw().toBuffer({ resolveWithObject: true });
+    };
 
     let bestBuf = null;
     let bestDiff = Infinity;
-    let finalQuality = 80; // Default quality if no better is found
-    let finalWidth = originalWidth;
 
-    // Iterate through a range of potential target widths (scales)
-    // Start from original width down to a minimum reasonable size
-    const scaleSteps = 20; // Number of different widths to try
-    const minWidth = Math.max(10, Math.round(originalWidth * 0.1)); // Don't go below 10px or 10%
+    const updateBest = (buf) => {
+      const diff = Math.abs(buf.length - targetBytes);
+      // Prefer results at or under targetBytes, or closer to targetBytes
+      const bestIsOver = bestBuf && bestBuf.length > targetBytes;
+      const curIsUnder = buf.length <= targetBytes;
+      if (
+        !bestBuf ||
+        (curIsUnder && bestIsOver) ||
+        (curIsUnder === !bestIsOver && diff < bestDiff)
+      ) {
+        bestBuf = buf;
+        bestDiff = diff;
+      }
+    };
 
-    for (let i = 0; i <= scaleSteps; i++) {
-        const targetWidth = Math.max(minWidth, Math.round(originalWidth * (1.0 - (i / scaleSteps) * 0.9))); // Scale from 100% down to 10%
-
-        // Binary search for the best quality at this target width
-        let minQ = 10;
-        let maxQ = 100;
-        let currentBestBufAtScale = null;
-        let currentBestDiffAtScale = Infinity;
-        let currentBestQAtScale = 80;
-        let qualityIterations = 0;
-        const maxQualityIterations = 12; // Limit quality search iterations
-
-        while(minQ <= maxQ && qualityIterations < maxQualityIterations) {
-            const q = Math.round((minQ + maxQ) / 2);
-            let pipeline = sharp(imageBuffer).resize({ width: targetWidth, height: Math.round(originalHeight * (targetWidth / originalWidth)) }); // Maintain aspect ratio
-
-            // Handle transparency for JPEG output
-            if (metadata.hasAlpha && req.file.mimetype !== 'image/png') { // Only flatten if converting from alpha (like PNG) to JPEG
-              pipeline = pipeline.flatten({ background: { r: 255, g: 255, b: 255 } });
-            }
-
-            // Determine output format - default to jpeg, but handle png if original was png and no alpha flattening
-             let outputFormat = 'jpeg';
-             if (req.file.mimetype === 'image/png' && !metadata.hasAlpha) {
-                 outputFormat = 'png'; // Keep as PNG if original was PNG and no transparency issues
-             }
-
-            const buf = await pipeline[outputFormat]({ quality: q }).toBuffer();
-            const diff = Math.abs(buf.length - targetBytes);
-
-            if (diff < currentBestDiffAtScale) {
-                currentBestDiffAtScale = diff;
-                currentBestBufAtScale = buf;
-                currentBestQAtScale = q;
-            }
-
-            // Binary search logic based on buffer size
-            if (buf.length > targetBytes) {
-              maxQ = q - 1;
-            } else if (buf.length < targetBytes) {
-              minQ = q + 1;
-            } else {
-                // Found exact match - prioritize this
-                currentBestBufAtScale = buf;
-                currentBestDiffAtScale = 0;
-                currentBestQAtScale = q;
-                break; // Exact match, stop quality search for this width
-            }
-            qualityIterations++;
+    const binarySearchQuality = async (rawData, info, lowQ, highQ) => {
+      let minQ = lowQ;
+      let maxQ = highQ;
+      while (minQ <= maxQ) {
+        const q = Math.round((minQ + maxQ) / 2);
+        const buf = await encodeFromRaw(rawData, info, q);
+        updateBest(buf);
+        if (buf.length > targetBytes) {
+          maxQ = q - 1;
+        } else if (buf.length < targetBytes) {
+          minQ = q + 1;
+        } else {
+          return true; // Exact match
         }
-
-        // After binary search for this width, check if it's the overall best result found so far
-        // Prioritize being under or very close to the target
-        if (currentBestBufAtScale) {
-            const currentOverallDiff = Math.abs(currentBestBufAtScale.length - targetBytes);
-
-            // Prioritize results that are closer to the target
-            if (currentOverallDiff < bestDiff) {
-                bestDiff = currentOverallDiff;
-                bestBuf = currentBestBufAtScale;
-                finalQuality = currentBestQAtScale;
-                finalWidth = targetWidth;
-            }
-             // If we find a result very close to the target (within 1KB), we can potentially stop iterating through scales early
-             if (bestDiff <= 1024 && bestBuf.length <= targetBytes) { // Stop if we have a good result under target
-                  break; 
-             }
+        if (bestBuf && bestBuf.length <= targetBytes && bestDiff <= 1024) {
+          return true;
         }
+      }
+      return false;
+    };
+
+    const minWidth = Math.max(10, Math.round(originalWidth * 0.1));
+    // Tolerance: within 2% of target or 1KB, whichever is larger
+    const tolerance = Math.max(1024, Math.round(targetBytes * 0.02));
+
+    // Binary search over width to find the largest resolution that fits targetBytes
+    let lowW = minWidth;
+    let highW = originalWidth;
+    let done = false;
+
+    while (lowW <= highW && !done) {
+      const midW = (lowW === originalWidth) ? originalWidth : Math.round((lowW + highW) / 2);
+      // On first iteration, try originalWidth first to avoid unnecessary downscaling
+      const targetW = (bestBuf === null) ? originalWidth : midW;
+
+      const { data: rawData, info } = await resizeToRaw(targetW);
+
+      const minQualityBuf = await encodeFromRaw(rawData, info, 15);
+      updateBest(minQualityBuf);
+
+      if (minQualityBuf.length > targetBytes) {
+        // Even low quality is too large at this width; must shrink width
+        if (targetW === originalWidth) {
+          highW = originalWidth - 1;
+        } else {
+          highW = targetW - 1;
+        }
+        continue;
+      }
+
+      const highQualityBuf = await encodeFromRaw(rawData, info, 85);
+      updateBest(highQualityBuf);
+
+      if (highQualityBuf.length <= targetBytes) {
+        if (targetW === originalWidth) {
+          // Original width fits even at q=85; search [85..100] and finish
+          await binarySearchQuality(rawData, info, 85, 100);
+          done = true;
+        } else {
+          // Fits at q=85, try a larger width if possible
+          if (bestDiff <= tolerance) {
+            done = true;
+          } else {
+            lowW = targetW + 1;
+          }
+        }
+      } else {
+        // Target lies between q=15 and q=85 at this width — binary search quality
+        await binarySearchQuality(rawData, info, 16, 84);
+        if (bestBuf && bestBuf.length <= targetBytes && bestDiff <= tolerance) {
+          done = true;
+        } else {
+          // Narrow width range slightly or finish if step is small
+          if (targetW === originalWidth) {
+            done = true;
+          } else {
+            lowW = targetW + 1;
+          }
+        }
+      }
+
+      // Stop if width range has converged to < 3% difference
+      if (highW - lowW < Math.max(5, Math.round(originalWidth * 0.03))) {
+        break;
+      }
     }
 
-     // If after all attempts we still don't have a result, something went wrong or target is impossible
-     if (!bestBuf) {
-          // As a fallback, try compressing the original at a low quality
-          try {
-               let fallbackQuality = 50; // Start with a moderate fallback quality
-                let pipeline = sharp(imageBuffer).resize({ width: originalWidth, height: originalHeight });
-                if (metadata.hasAlpha && req.file.mimetype !== 'image/png') {
-                     pipeline = pipeline.flatten({ background: { r: 255, g: 255, b: 255 } });
-                }
-                let outputFormat = 'jpeg';
-                if (req.file.mimetype === 'image/png' && !metadata.hasAlpha) {
-                    outputFormat = 'png';
-                }
-               bestBuf = await pipeline[outputFormat]({ quality: fallbackQuality }).toBuffer();
-               // If still too big, try a lower quality until it fits or quality is too low
-               while (bestBuf.length > targetBytes && fallbackQuality > 10) {
-                   fallbackQuality -= 5;
-                   bestBuf = await pipeline[outputFormat]({ quality: fallbackQuality }).toBuffer();
-               }
-               if (bestBuf.length > targetBytes) { // If even low quality doesn't fit
-                   return res.status(400).json({ error: 'Target size too small for this image.' });
-               }
-          } catch (fallbackErr) {
-               console.error('Fallback compression error:', fallbackErr);
-               return res.status(500).json({ error: 'Image processing failed after primary attempts.' });
-          }
-     }
+    if (!bestBuf) {
+      return res.status(400).json({ error: 'Target size too small for this image.' });
+    }
 
     // Set content type based on the output format
     const finalMetadata = await sharp(bestBuf).metadata();
@@ -155,5 +178,5 @@ app.post('/api/resize', upload.single('image'), async (req, res) => {
   }
 });
 
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 5001;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`)); 
