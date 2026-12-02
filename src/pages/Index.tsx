@@ -1,30 +1,24 @@
-
 import { useEffect } from "react";
-import Hero from "@/components/Hero";
-import Features from "@/components/Features";
-import Benefits from "@/components/Benefits";
-import CTA from "@/components/CTA";
-import Footer from "@/components/Footer";
+import { Crop } from "lucide-react";
+import ImageResizer from "@/components/ImageResizer";
+import { backendUrl } from "@/lib/resize";
+import "@/App.css";
 
-const Index = () => {
+export default function Index() {
   useEffect(() => {
-    const backendUrl =
-      import.meta.env.VITE_BACKEND_URL ||
-      (window.location.hostname === "localhost"
-        ? "http://localhost:5001"
-        : "https://imgresizer.onrender.com");
     fetch(`${backendUrl}/health`).catch(() => {});
   }, []);
 
   return (
-    <div className="min-h-screen">
-      <Hero />
-      <Features />
-      <Benefits />
-      <CTA />
-      <Footer />
+    <div className="resizer-page">
+      <header className="masthead">
+        <div className="wordmark"><Crop aria-hidden="true" />ImgResizer</div>
+      </header>
+      <main className="workbench">
+        <h1>Resize an image</h1>
+        <p className="introduction">Choose a photo and set the file size you need.</p>
+        <ImageResizer />
+      </main>
     </div>
   );
-};
-
-export default Index;
+}
