@@ -38,6 +38,7 @@ export default function ImageResizer() {
   const dragDepth = useRef(0);
   const originalUrl = usePreview(file);
   const resultUrl = usePreview(result);
+  const sizeChange = file && result ? file.size - result.size : 0;
   const validTarget = Number.isSafeInteger(Number(target)) && Number(target) >= 1;
 
   useEffect(() => {
@@ -112,8 +113,8 @@ export default function ImageResizer() {
           onDrop={drop}>
           {file ? (
             <div className={result ? "previews paired" : "previews"}>
-              <figure><img src={originalUrl || undefined} alt="Original image" /><figcaption>Original · {formatBytes(file.size)}</figcaption></figure>
-              {result && <figure><img src={resultUrl || undefined} alt="Resized image" /><figcaption>Resized · {formatBytes(result.size)}</figcaption></figure>}
+              <figure><img src={originalUrl || undefined} alt="Original image" /><figcaption>Original<strong>{formatBytes(file.size)}</strong></figcaption></figure>
+              {result && <figure><img src={resultUrl || undefined} alt="Resized image" /><figcaption>Resized<strong>{formatBytes(result.size)}</strong></figcaption></figure>}
             </div>
           ) : (
             <div className="empty-stage">
@@ -143,7 +144,10 @@ export default function ImageResizer() {
             <button className="action" type="submit" disabled={!file || !validTarget || busy}>
               {busy ? "Resizing…" : "Resize image"} <ArrowRight size={17} /></button>}
           <p role="status" className="status">
-            {busy ? "Processing your image on the server…" : result ? `Ready to download · ${formatBytes(result.size)}` :
+            {busy ? "Processing your image on the server…" : result ? (
+              <strong className="size-change">{sizeChange === 0 ? "Same file size" :
+                `${formatBytes(Math.abs(sizeChange))} ${sizeChange > 0 ? "smaller" : "larger"}`}</strong>
+            ) :
             file ? (!validTarget ? "Enter a whole number of at least 1 KB." : "Your image will be sent for processing.") : "Choose an image to get started."}
           </p>
         </div>
